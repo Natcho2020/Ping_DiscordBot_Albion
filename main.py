@@ -7,8 +7,12 @@ from datetime import datetime
 from threading import Thread
 from flask import Flask
 
-app_flask = Flask(__name__)
+# ===== CONFIG FLASK + DB (tiene que ir primero) =====
+pings_db = {}
+ping_data = {}
 PINGS_DB_PATH = "pings.json"
+
+app_flask = Flask(__name__)
 
 @app_flask.route('/')
 def home():
@@ -22,8 +26,6 @@ intents = discord.Intents.default()
 intents.message_content = True
 
 actividades = ["Dorados","Roaming","Buffo-Ava","Arenas","Gankeo","Estatica","Masmorra Grupal"]
-ping_data = {}
-pings_db = {}
 
 ICONS = {"Tanque":"🛡️","Healer":"💚","Dps":"⚔️","Soporte":"🔮"}
 
@@ -40,7 +42,8 @@ def load_pings():
         with open(PINGS_DB_PATH, "r", encoding="utf-8") as f:
             data = json.load(f)
             return {mid: ping for mid, ping in data.items() if "weapons" in ping and "roles" in ping}
-    except:
+    except Exception as e:
+        print(f"Error cargando pings: {e}", flush=True)
         return {}
 
 def save_pings():
@@ -48,7 +51,7 @@ def save_pings():
         with open(PINGS_DB_PATH, "w", encoding="utf-8") as f:
             json.dump(pings_db, f, ensure_ascii=False, indent=2)
     except Exception as e:
-        print(f"Error guardando: {e}")
+        print(f"Error guardando: {e}", flush=True)
 
 def role_capacity(ping, role_name):
     return ping.get("roles", []).count(role_name)
@@ -62,9 +65,6 @@ def number_role_slots(roles):
         occ[r] = occ.get(r, 0) + 1
         numbered.append(f"{r} {occ[r]}" if totals[r] > 1 else r)
     return numbered
-
-def role_registration_count(ping, role_name):
-    return sum(v == role_name for v in ping.get("registrations", {}).values())
 
 def build_main_embed(ping):
     regs = ping.get("registrations", {})
@@ -111,9 +111,10 @@ class AlbionBot(commands.Bot):
         for mid, ping in stored.items():
             try:
                 self.add_view(InscripcionView(ping["roles"], int(mid), int(ping["thread_id"])), message_id=int(mid))
-            except: pass
+            except Exception as e:
+                print(f"Error restaurando view {mid}: {e}", flush=True)
         self.add_view(MainView())
-        print(f"Bot listo. Restaurados: {len(stored)}")
+        print(f"Bot listo. Restaurados: {len(stored)}", flush=True)
 
 bot = AlbionBot(command_prefix="!", intents=intents)
 
@@ -148,25 +149,27 @@ class InscripcionSelect(discord.ui.Select):
             ping = pings_db.get(str(self.message_id))
             if not ping:
                 return await interaction.response.send_message("Ping no disponible", ephemeral=True, delete_after=5)
-            
+
             elegido = self.values[0]
             regs = ping.setdefault("registrations", {})
             uid = str(interaction.user.id)
 
             if uid in regs:
                 return await interaction.response.send_message(f"Ya estás como {regs[uid]}. Cancela primero si quieres cambiar.", ephemeral=True, delete_after=5)
-            
+
             if elegido in regs.values():
                 return await interaction.response.send_message(f"Ese slot {elegido} ya está ocupado, elige otro.", ephemeral=True, delete_after=5)
 
+            # DEFER PRIMERO para que no de timeout
+            await interaction.response.defer(ephemeral=True)
             regs[uid] = elegido
             save_pings()
-            await interaction.response.defer(ephemeral=True)
 
             try:
                 thread = bot.get_channel(self.thread_id) or await bot.fetch_channel(self.thread_id)
                 await thread.send(f"{interaction.user.mention} se apuntó como {elegido} ✅")
-            except: pass
+            except Exception as e:
+                print(f"Error thread inscripcion: {e}", flush=True)
 
             try:
                 channel = bot.get_channel(ping["channel_id"]) or await bot.fetch_channel(ping["channel_id"])
@@ -174,11 +177,15 @@ class InscripcionSelect(discord.ui.Select):
                 new_view = InscripcionView(ping["roles"], self.message_id, self.thread_id)
                 await msg.edit(embed=build_main_embed(ping), view=new_view)
                 bot.add_view(new_view, message_id=self.message_id)
-            except: pass
+            except Exception as e:
+                print(f"Error edit msg inscripcion: {e}", flush=True)
 
             await interaction.followup.send(f"Te apuntaste como {elegido}.", ephemeral=True, delete_after=5)
         except Exception as e:
-            print(f"Error Inscripcion Select: {e}")
+            print(f"Error Inscripcion Select: {e}", flush=True)
+            if not interaction.response.is_done():
+                try: await interaction.response.send_message("Error al inscribirte, intenta de nuevo.", ephemeral=True, delete_after=5)
+                except: pass
 
 class CancelarButton(discord.ui.Button):
     def __init__(self, message_id, thread_id):
@@ -192,23 +199,25 @@ class CancelarButton(discord.ui.Button):
             uid = str(interaction.user.id)
             if uid not in ping.get("registrations", {}):
                 return await interaction.response.send_message("No estás anotado.", ephemeral=True, delete_after=5)
+            await interaction.response.defer(ephemeral=True)
             rol_lib = ping["registrations"].pop(uid)
             save_pings()
-            await interaction.response.defer(ephemeral=True)
             try:
                 thread = bot.get_channel(self.thread_id) or await bot.fetch_channel(self.thread_id)
                 await thread.send(f"{interaction.user.mention} canceló su inscripción como {rol_lib} ❌")
-            except: pass
+            except Exception as e:
+                print(f"Error thread cancelar: {e}", flush=True)
             try:
                 channel = bot.get_channel(ping["channel_id"]) or await bot.fetch_channel(ping["channel_id"])
                 msg = await channel.fetch_message(self.message_id)
                 new_view = InscripcionView(ping["roles"], self.message_id, self.thread_id)
                 await msg.edit(embed=build_main_embed(ping), view=new_view)
                 bot.add_view(new_view, message_id=self.message_id)
-            except: pass
+            except Exception as e:
+                print(f"Error edit msg cancelar: {e}", flush=True)
             await interaction.followup.send(f"Cancelaste {rol_lib}", ephemeral=True, delete_after=5)
         except Exception as e:
-            print(f"Error Cancelar: {e}")
+            print(f"Error Cancelar: {e}", flush=True)
 
 class WeaponModal(discord.ui.Modal, title="Arma para este rol (opcional)"):
     arma = discord.ui.TextInput(label="¿Qué arma? (opcional)", placeholder="Déjalo vacío si no importa", max_length=30, required=False)
@@ -226,28 +235,28 @@ class WeaponModal(discord.ui.Modal, title="Arma para este rol (opcional)"):
             data["weapons"].append(texto_arma)
             await interaction.response.edit_message(embed=build_roles_embed(self.user_id), view=RolesView(self.user_id))
         except Exception as e:
-            print(f"Error WeaponModal: {e}")
+            print(f"Error WeaponModal: {e}", flush=True)
 
 class RolesView(discord.ui.View):
     def __init__(self, user_id):
         super().__init__(timeout=None)
         self.user_id = user_id
-    @discord.ui.button(label="🛡️ Tanque", style=discord.ButtonStyle.secondary, custom_id="r_tanque")
-    async def tanque(self, i, b): 
+    @discord.ui.button(label="🛡️ Tanque", style=discord.ButtonStyle.secondary, custom_id="r_tanque", row=0)
+    async def tanque(self, i, b):
         try: await i.response.send_modal(WeaponModal(self.user_id, "Tanque"))
-        except: pass
-    @discord.ui.button(label="💚 Healer", style=discord.ButtonStyle.secondary, custom_id="r_healer")
-    async def healer(self, i, b): 
+        except Exception as e: print(f"Error tanque: {e}", flush=True)
+    @discord.ui.button(label="💚 Healer", style=discord.ButtonStyle.secondary, custom_id="r_healer", row=0)
+    async def healer(self, i, b):
         try: await i.response.send_modal(WeaponModal(self.user_id, "Healer"))
-        except: pass
-    @discord.ui.button(label="⚔️ Dps", style=discord.ButtonStyle.secondary, custom_id="r_dps")
-    async def dps(self, i, b): 
+        except Exception as e: print(f"Error healer: {e}", flush=True)
+    @discord.ui.button(label="⚔️ Dps", style=discord.ButtonStyle.secondary, custom_id="r_dps", row=0)
+    async def dps(self, i, b):
         try: await i.response.send_modal(WeaponModal(self.user_id, "Dps"))
-        except: pass
-    @discord.ui.button(label="🔮 Soporte", style=discord.ButtonStyle.secondary, custom_id="r_soporte")
-    async def soporte(self, i, b): 
+        except Exception as e: print(f"Error dps: {e}", flush=True)
+    @discord.ui.button(label="🔮 Soporte", style=discord.ButtonStyle.secondary, custom_id="r_soporte", row=0)
+    async def soporte(self, i, b):
         try: await i.response.send_modal(WeaponModal(self.user_id, "Soporte"))
-        except: pass
+        except Exception as e: print(f"Error soporte: {e}", flush=True)
     @discord.ui.button(label="↩️ Quitar último", style=discord.ButtonStyle.danger, row=1, custom_id="r_quitar")
     async def quitar(self, interaction, button):
         try:
@@ -258,7 +267,7 @@ class RolesView(discord.ui.View):
             if data["weapons"]: data["weapons"].pop()
             await interaction.response.edit_message(embed=build_roles_embed(self.user_id), view=RolesView(self.user_id))
         except Exception as e:
-            print(f"Error quitar: {e}")
+            print(f"Error quitar: {e}", flush=True)
     @discord.ui.button(label="Siguiente →", style=discord.ButtonStyle.success, row=1, custom_id="r_siguiente")
     async def siguiente(self, interaction, button):
         try:
@@ -268,11 +277,11 @@ class RolesView(discord.ui.View):
                 return await interaction.response.send_message(f"Llena {data['cupos']} slots. Llevas {len(data['roles'])}/{data['cupos']}", ephemeral=True, delete_after=5)
             await interaction.response.edit_message(embed=discord.Embed(title="💬 Elige sala y escribe comentario", description="Elige donde se enviará el @everyone", color=0xD4A44A), view=CanalView(self.user_id, interaction.guild))
         except Exception as e:
-            print(f"Error siguiente: {e}")
+            print(f"Error siguiente: {e}", flush=True)
 
 class ComentarioModal(discord.ui.Modal, title="Comentario final"):
     coment = discord.ui.TextInput(label="Comentario", required=False, style=discord.TextStyle.long, placeholder="Ej: IP 1400+, salimos de Martlock")
-    def __init__(self, user_id): 
+    def __init__(self, user_id):
         super().__init__(timeout=None)
         self.user_id = user_id
     async def on_submit(self, interaction):
@@ -299,7 +308,9 @@ class ComentarioModal(discord.ui.Modal, title="Comentario final"):
             except: pass
             await interaction.followup.send(f"✅ Ping enviado en {target.mention}", ephemeral=True, delete_after=10)
         except Exception as e:
-            print(f"Error ComentarioModal: {e}")
+            print(f"Error ComentarioModal: {e}", flush=True)
+            try: await interaction.followup.send(f"Error creando ping: {e}", ephemeral=True, delete_after=10)
+            except: pass
 
 class CanalSelect(discord.ui.Select):
     def __init__(self, user_id, guild):
@@ -312,14 +323,14 @@ class CanalSelect(discord.ui.Select):
             ping_data[self.user_id]["canal_id"] = self.values[0]
             await interaction.response.edit_message(embed=discord.Embed(title=f"✅ Canal: #{self.values[0]}", description="Ahora escribe el comentario final", color=0xD4A44A), view=ComentarioButtonView(self.user_id))
         except Exception as e:
-            print(f"Error canal: {e}")
+            print(f"Error canal: {e}", flush=True)
 
 class ComentarioButtonView(discord.ui.View):
     def __init__(self, user_id): super().__init__(timeout=None); self.user_id = user_id
     @discord.ui.button(label="💬 Escribir Comentario y Enviar", style=discord.ButtonStyle.success, custom_id="escribir_coment")
-    async def escribir(self, interaction, button): 
+    async def escribir(self, interaction, button):
         try: await interaction.response.send_modal(ComentarioModal(self.user_id))
-        except: pass
+        except Exception as e: print(f"Error escribir coment: {e}", flush=True)
 
 class CanalView(discord.ui.View):
     def __init__(self, user_id, guild): super().__init__(timeout=None); self.user_id = user_id; self.add_item(CanalSelect(user_id, guild))
@@ -332,7 +343,7 @@ class FechaCorreccionView(discord.ui.View):
         if interaction.user.id != self.user_id:
             return await interaction.response.send_message("Solo quien inició este ping puede corregir.", ephemeral=True, delete_after=5)
         try: await interaction.response.send_modal(FechaModal(self.user_id, self.actividad, defaults=self.defaults))
-        except: pass
+        except Exception as e: print(f"Error corregir: {e}", flush=True)
 
 class FechaModal(discord.ui.Modal, title="Fecha Hora Cupos"):
     fecha = discord.ui.TextInput(label="DD/MM", placeholder="20/10")
@@ -365,28 +376,30 @@ class FechaModal(discord.ui.Modal, title="Fecha Hora Cupos"):
             ping_data[self.user_id] = {"actividad": self.actividad, "fecha": fecha, "hora": hora, "cupos": cupos, "roles": [], "weapons": []}
             await interaction.followup.send(embed=build_roles_embed(self.user_id), view=RolesView(self.user_id), ephemeral=True)
         except Exception as e:
-            print(f"Error FechaModal: {e}")
+            print(f"Error FechaModal: {e}", flush=True)
 
+# ===== CORREGIDO: Actividades repartidas en filas de 3 =====
 class ActividadesView(discord.ui.View):
     def __init__(self, user_id):
         super().__init__(timeout=None)
         self.user_id = user_id
-        for act in actividades: self.add_item(ActButton(act))
+        for idx, act in enumerate(actividades):
+            self.add_item(ActButton(act, row=idx // 3))
         self.add_item(AgregarButton())
 
 class ActButton(discord.ui.Button):
-    def __init__(self, actividad): 
-        super().__init__(label=actividad, style=discord.ButtonStyle.secondary, custom_id=f"act_{actividad}")
+    def __init__(self, actividad, row=0):
+        super().__init__(label=actividad, style=discord.ButtonStyle.secondary, custom_id=f"act_{actividad}", row=row)
         self.actividad = actividad
-    async def callback(self, interaction): 
+    async def callback(self, interaction):
         try: await interaction.response.send_modal(FechaModal(interaction.user.id, self.actividad))
-        except: pass
+        except Exception as e: print(f"Error ActButton: {e}", flush=True)
 
 class AgregarButton(discord.ui.Button):
-    def __init__(self): super().__init__(label="➕ Agregar", style=discord.ButtonStyle.success, row=1, custom_id="act_agregar")
-    async def callback(self, interaction): 
+    def __init__(self): super().__init__(label="➕ Agregar", style=discord.ButtonStyle.success, row=2, custom_id="act_agregar")
+    async def callback(self, interaction):
         try: await interaction.response.send_modal(AgregarModal())
-        except: pass
+        except Exception as e: print(f"Error AgregarButton: {e}", flush=True)
 
 class AgregarModal(discord.ui.Modal, title="Agregar actividad"):
     nombre = discord.ui.TextInput(label="Nombre", placeholder="Ej: ZVZ 20")
@@ -394,7 +407,7 @@ class AgregarModal(discord.ui.Modal, title="Agregar actividad"):
         try:
             actividades.append(str(self.nombre))
             await interaction.response.send_message(f"✅ '{self.nombre}' agregada!", ephemeral=True, delete_after=5)
-        except: pass
+        except Exception as e: print(f"Error AgregarModal: {e}", flush=True)
 
 class MainView(discord.ui.View):
     def __init__(self): super().__init__(timeout=None)
@@ -402,7 +415,11 @@ class MainView(discord.ui.View):
     async def crear(self, interaction, button):
         try:
             await interaction.response.send_message(view=ActividadesView(interaction.user.id), embed=discord.Embed(title="Elige actividad", color=0xD4A44A), ephemeral=True)
-        except: pass
+        except Exception as e:
+            print(f"Error crear ping: {e}", flush=True)
+            if not interaction.response.is_done():
+                try: await interaction.response.send_message(f"Error: {e}", ephemeral=True)
+                except: pass
 
 @bot.command()
 async def ping(ctx):
@@ -410,12 +427,12 @@ async def ping(ctx):
 
 @bot.event
 async def on_ready():
-    print(f"Bot conectado como {bot.user}")
+    print(f"Bot conectado como {bot.user}", flush=True)
 
 if __name__ == "__main__":
     Thread(target=run_flask, daemon=True).start()
     TOKEN = os.environ.get("TOKEN") or os.environ.get("DISCORD_TOKEN")
     if not TOKEN:
-        print("❌ Falta TOKEN")
+        print("❌ Falta TOKEN", flush=True)
     else:
         bot.run(TOKEN)
