@@ -429,10 +429,23 @@ async def ping(ctx):
 async def on_ready():
     print(f"Bot conectado como {bot.user}", flush=True)
 
+import asyncio
+import time
+
 if __name__ == "__main__":
     Thread(target=run_flask, daemon=True).start()
-    TOKEN = os.environ.get("TOKEN") or os.environ.get("DISCORD_TOKEN")
-    if not TOKEN:
-        print("❌ Falta TOKEN", flush=True)
+    print("Flask prendido, esperando PORT...", flush=True)
+    token = os.environ.get("TOKEN") or os.environ.get("DISCORD_TOKEN")
+    if not token:
+        print("FALTA TOKEN en Environment", flush=True)
+        # No salimos, dejamos Flask vivo para que Render no marque Failed
+        while True:
+            time.sleep(3600)
     else:
-        bot.run(TOKEN)
+        while True:
+            try:
+                print("Intentando conectar bot...", flush=True)
+                bot.run(token)
+            except Exception as e:
+                print(f"Bot se cayó: {e} - reintentando en 60 seg...", flush=True)
+                time.sleep(60)
