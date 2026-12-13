@@ -431,21 +431,21 @@ async def on_ready():
 
 import asyncio
 import time
+import sys
 
 if __name__ == "__main__":
     Thread(target=run_flask, daemon=True).start()
-    print("Flask prendido, esperando PORT...", flush=True)
     token = os.environ.get("TOKEN") or os.environ.get("DISCORD_TOKEN")
     if not token:
-        print("FALTA TOKEN en Environment", flush=True)
-        # No salimos, dejamos Flask vivo para que Render no marque Failed
+        print("FALTA TOKEN", flush=True)
         while True:
             time.sleep(3600)
     else:
-        while True:
-            try:
-                print("Intentando conectar bot...", flush=True)
-                bot.run(token)
-            except Exception as e:
-                print(f"Bot se cayó: {e} - reintentando en 60 seg...", flush=True)
-                time.sleep(60)
+        try:
+            print("Intentando conectar bot...", flush=True)
+            bot.run(token)
+        except Exception as e:
+            print(f"Bot se cayó: {e} - reiniciando proceso en 60 seg...", flush=True)
+            time.sleep(60)
+            # Reinicia TODO el proceso, con un bot nuevo y Flask nuevo
+            os.execv(sys.executable, [sys.executable, "main.py"])
