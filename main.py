@@ -104,6 +104,67 @@ def build_roles_embed(user_id):
             slots += f"⬜ Slot {i+1} Vacío\n"
     return discord.Embed(title=f"👥 {data['actividad']} {len(data['roles'])}/{data['cupos']}", description=slots, color=0xD4A44A)
 
+# ===== NUEVO: MENSAJES DE COMPLETO / FALTAN POCOS =====
+def build_mensaje_faltantes(ping, message_id):
+    regs = ping.get("registrations", {})
+    ocupados = list(regs.values())
+    faltantes = []
+    for r in ping.get("roles", []):
+        if r in ocupados:
+            ocupados.remove(r)
+        else:
+            faltantes.append(r)
+    tipos_faltantes = []
+    for f in faltantes:
+        base = f.split(" ")[0]
+        if base not in tipos_faltantes:
+            tipos_faltantes.append(base)
+    link = f"https://discord.com/channels/{ping.get('guild_id')}/{ping.get('channel_id')}/{message_id}"
+    return faltantes, tipos_faltantes, link
+
+async def avisar_estado_ping(bot, ping, message_id, ultimo_usuario):
+    try:
+        channel = bot.get_channel(ping["channel_id"]) or await bot.fetch_channel(ping["channel_id"])
+        faltantes, tipos, link = build_mensaje_faltantes(ping, message_id)
+        total = len(ping.get("roles", []))
+        ocupados = total - len(faltantes)
+        if len(faltantes) == 0:
+            if ping.get("aviso_completo"):
+                return
+            ping["aviso_completo"] = True
+            save_pings()
+            await channel.send(
+                f"@everyone ✅ **¡PING COMPLETO!**\n"
+                f"⚔️ **{ping['actividad']}** - {ping['fecha']} {ping['hora']} UTC\n"
+                f"👥 Compo completa ({ocupados}/{total})\n"
+                f"{ultimo_usuario.mention} completó el ping como último cupo 🎟️\n"
+                f"📌 PING_COMPLETO | Creador: {ping.get('creador','?')} | Ultimo: {ultimo_usuario.display_name}\n"
+                f"¡A prepararse, nos vemos en juego!"
+            )
+            return
+        if len(faltantes) <= 3:
+            clave = ",".join(sorted(faltantes))
+            if ping.get("ultimo_aviso_faltantes") == clave:
+                return
+            ping["ultimo_aviso_faltantes"] = clave
+            save_pings()
+            if len(tipos) == 1:
+                falta_texto = f"solo {tipos[0]}"
+            elif len(tipos) == 2:
+                falta_texto = f"solo {tipos[0]} y {tipos[1]}"
+            else:
+                falta_texto = "solo " + ", ".join(tipos[:-1]) + f" y {tipos[-1]}"
+            await channel.send(
+                f"@everyone ⏳ **¡Falta poco para partir!**\n"
+                f"⚔️ **{ping['actividad']}** - {ping['fecha']} {ping['hora']} UTC\n"
+                f"👥 Vamos {ocupados}/{total} - **Falta {falta_texto} para partir con el rastreo, favor anotarse** 🙏\n"
+                f"📌 Anótense acá: {link}\n"
+                f"📌 PING_FALTAN_POCOS | Faltan: {', '.join(tipos)}"
+            )
+            return
+    except Exception as e:
+        print(f"Error avisar_estado_ping: {e}", flush=True)
+
 class AlbionBot(commands.Bot):
     async def setup_hook(self):
         stored = load_pings()
@@ -124,6 +185,7 @@ class InscripcionView(discord.ui.View):
         super().__init__(timeout=None)
         self.add_item(InscripcionSelect(roles, message_id, thread_id))
         self.add_item(CancelarButton(message_id, thread_id))
+        self.add_item(AnotarOtroButton(message_id, thread_id))
 
 class InscripcionSelect(discord.ui.Select):
     def __init__(self, roles, message_id, thread_id):
@@ -132,7 +194,6 @@ class InscripcionSelect(discord.ui.Select):
         ping = pings_db.get(str(message_id), {})
         regs = ping.get("registrations", {}) if ping else {}
         weapons = ping.get("weapons", []) if ping else []
-
         options = []
         for idx, role_slot in enumerate(roles):
             weapon = weapons[idx] if idx < len(weapons) else "—"
@@ -141,7 +202,6 @@ class InscripcionSelect(discord.ui.Select):
             if ocupado:
                 label += " - OCUPADO"
             options.append(discord.SelectOption(label=label[:100], value=role_slot, description=f"Arma: {weapon}" if weapon != "—" else "Sin arma definida", emoji="✅" if ocupado else "▫️"))
-
         super().__init__(placeholder="🎯 Elige tu slot - Healer 1, Healer 2...", options=options, min_values=1, max_values=1, custom_id=f"select_{message_id}", row=0)
 
     async def callback(self, interaction):
@@ -149,28 +209,22 @@ class InscripcionSelect(discord.ui.Select):
             ping = pings_db.get(str(self.message_id))
             if not ping:
                 return await interaction.response.send_message("Ping no disponible", ephemeral=True, delete_after=5)
-
             elegido = self.values[0]
             regs = ping.setdefault("registrations", {})
             uid = str(interaction.user.id)
-
             if uid in regs:
                 return await interaction.response.send_message(f"Ya estás como {regs[uid]}. Cancela primero si quieres cambiar.", ephemeral=True, delete_after=5)
-
             if elegido in regs.values():
                 return await interaction.response.send_message(f"Ese slot {elegido} ya está ocupado, elige otro.", ephemeral=True, delete_after=5)
-
-            # DEFER PRIMERO para que no de timeout
             await interaction.response.defer(ephemeral=True)
             regs[uid] = elegido
             save_pings()
-
+            await avisar_estado_ping(bot, ping, self.message_id, interaction.user)
             try:
                 thread = bot.get_channel(self.thread_id) or await bot.fetch_channel(self.thread_id)
                 await thread.send(f"{interaction.user.mention} se apuntó como {elegido} ✅")
             except Exception as e:
                 print(f"Error thread inscripcion: {e}", flush=True)
-
             try:
                 channel = bot.get_channel(ping["channel_id"]) or await bot.fetch_channel(ping["channel_id"])
                 msg = await channel.fetch_message(self.message_id)
@@ -179,7 +233,6 @@ class InscripcionSelect(discord.ui.Select):
                 bot.add_view(new_view, message_id=self.message_id)
             except Exception as e:
                 print(f"Error edit msg inscripcion: {e}", flush=True)
-
             await interaction.followup.send(f"Te apuntaste como {elegido}.", ephemeral=True, delete_after=5)
         except Exception as e:
             print(f"Error Inscripcion Select: {e}", flush=True)
@@ -201,7 +254,10 @@ class CancelarButton(discord.ui.Button):
                 return await interaction.response.send_message("No estás anotado.", ephemeral=True, delete_after=5)
             await interaction.response.defer(ephemeral=True)
             rol_lib = ping["registrations"].pop(uid)
+            ping["aviso_completo"] = False
+            ping["ultimo_aviso_faltantes"] = None
             save_pings()
+            await avisar_estado_ping(bot, ping, self.message_id, interaction.user)
             try:
                 thread = bot.get_channel(self.thread_id) or await bot.fetch_channel(self.thread_id)
                 await thread.send(f"{interaction.user.mention} canceló su inscripción como {rol_lib} ❌")
@@ -218,6 +274,91 @@ class CancelarButton(discord.ui.Button):
             await interaction.followup.send(f"Cancelaste {rol_lib}", ephemeral=True, delete_after=5)
         except Exception as e:
             print(f"Error Cancelar: {e}", flush=True)
+
+# ===== NUEVO: ANOTAR A OTRO =====
+class AnotarOtroButton(discord.ui.Button):
+    def __init__(self, message_id, thread_id):
+        super().__init__(label="👥 Anotar a otro", style=discord.ButtonStyle.success, custom_id=f"anotar_otro_{message_id}", row=1)
+        self.message_id = message_id
+        self.thread_id = thread_id
+    async def callback(self, interaction):
+        view = AnotarOtroView(self.message_id, self.thread_id)
+        await interaction.response.send_message("👥 ¿A quién quieres anotar?", view=view, ephemeral=True)
+
+class AnotarOtroView(discord.ui.View):
+    def __init__(self, message_id, thread_id):
+        super().__init__(timeout=120)
+        self.message_id = message_id
+        self.thread_id = thread_id
+        self.add_item(AnotarOtroUserSelect(message_id, thread_id))
+
+class AnotarOtroUserSelect(discord.ui.UserSelect):
+    def __init__(self, message_id, thread_id):
+        super().__init__(placeholder="1. Elige a tu amigo...", min_values=1, max_values=1, custom_id=f"anotar_user_{message_id}")
+        self.message_id = message_id
+        self.thread_id = thread_id
+    async def callback(self, interaction):
+        elegido = self.values[0]
+        ping = pings_db.get(str(self.message_id))
+        if not ping:
+            return await interaction.response.send_message("Ping no disponible", ephemeral=True)
+        if str(elegido.id) in ping.get("registrations", {}):
+            return await interaction.response.send_message(f"{elegido.display_name} ya está anotado como {ping['registrations'][str(elegido.id)]}", ephemeral=True)
+        view = AnotarOtroRolView(self.message_id, self.thread_id, elegido.id)
+        await interaction.response.send_message(f"Ahora elige el rol para **{elegido.display_name}**", view=view, ephemeral=True)
+
+class AnotarOtroRolView(discord.ui.View):
+    def __init__(self, message_id, thread_id, target_id):
+        super().__init__(timeout=120)
+        self.add_item(AnotarOtroRolSelect(message_id, thread_id, target_id))
+
+class AnotarOtroRolSelect(discord.ui.Select):
+    def __init__(self, message_id, thread_id, target_id):
+        self.message_id = message_id
+        self.thread_id = thread_id
+        self.target_id = target_id
+        ping = pings_db.get(str(message_id), {})
+        regs = ping.get("registrations", {}) if ping else {}
+        weapons = ping.get("weapons", []) if ping else []
+        options = []
+        for idx, role_slot in enumerate(ping.get("roles", [])):
+            weapon = weapons[idx] if idx < len(weapons) else "—"
+            ocupado = role_slot in regs.values()
+            if ocupado:
+                continue
+            label = f"{role_slot}: {weapon}" if weapon != "—" else role_slot
+            options.append(discord.SelectOption(label=label[:100], value=role_slot))
+        super().__init__(placeholder="2. Elige su rol...", options=options, min_values=1, max_values=1, custom_id=f"anotar_rol_{message_id}")
+    async def callback(self, interaction):
+        ping = pings_db.get(str(self.message_id))
+        if not ping:
+            return await interaction.response.send_message("Ping no disponible", ephemeral=True)
+        elegido_rol = self.values[0]
+        uid = str(self.target_id)
+        regs = ping.setdefault("registrations", {})
+        if uid in regs:
+            return await interaction.response.send_message("Esa persona ya se anotó mientras tanto.", ephemeral=True)
+        if elegido_rol in regs.values():
+            return await interaction.response.send_message("Ese slot se acaba de ocupar, elige otro.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        regs[uid] = elegido_rol
+        save_pings()
+        await avisar_estado_ping(bot, ping, self.message_id, interaction.user)
+        target_member = interaction.guild.get_member(self.target_id) or await interaction.guild.fetch_member(self.target_id)
+        try:
+            thread = bot.get_channel(self.thread_id) or await bot.fetch_channel(self.thread_id)
+            await thread.send(f"{target_member.mention} se apuntó como {elegido_rol} ✅ (anotado por {interaction.user.mention})")
+        except Exception as e:
+            print(f"Error thread anotar otro: {e}", flush=True)
+        try:
+            channel = bot.get_channel(ping["channel_id"]) or await bot.fetch_channel(ping["channel_id"])
+            msg = await channel.fetch_message(self.message_id)
+            new_view = InscripcionView(ping["roles"], self.message_id, self.thread_id)
+            await msg.edit(embed=build_main_embed(ping), view=new_view)
+            bot.add_view(new_view, message_id=self.message_id)
+        except Exception as e:
+            print(f"Error edit msg anotar otro: {e}", flush=True)
+        await interaction.followup.send(f"✅ Anotaste a **{target_member.display_name}** como {elegido_rol}.", ephemeral=True)
 
 class WeaponModal(discord.ui.Modal, title="Arma para este rol (opcional)"):
     arma = discord.ui.TextInput(label="¿Qué arma? (opcional)", placeholder="Déjalo vacío si no importa", max_length=30, required=False)
@@ -378,7 +519,6 @@ class FechaModal(discord.ui.Modal, title="Fecha Hora Cupos"):
         except Exception as e:
             print(f"Error FechaModal: {e}", flush=True)
 
-# ===== CORREGIDO: Actividades repartidas en filas de 3 =====
 class ActividadesView(discord.ui.View):
     def __init__(self, user_id):
         super().__init__(timeout=None)
@@ -447,5 +587,4 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"Bot se cayó: {e} - reiniciando proceso en 60 seg...", flush=True)
             time.sleep(60)
-            # Reinicia TODO el proceso, con un bot nuevo y Flask nuevo
             os.execv(sys.executable, [sys.executable, "main.py"])
