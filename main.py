@@ -212,8 +212,32 @@ class InscripcionSelect(discord.ui.Select):
             elegido = self.values[0]
             regs = ping.setdefault("registrations", {})
             uid = str(interaction.user.id)
+
+            # ===== NUEVO: CAMBIAR DE ROL DIRECTO =====
             if uid in regs:
-                return await interaction.response.send_message(f"Ya estás como {regs[uid]}. Cancela primero si quieres cambiar.", ephemeral=True, delete_after=5)
+                rol_viejo = regs[uid]
+                if elegido == rol_viejo:
+                    return await interaction.response.send_message(f"Ya estás como {rol_viejo}.", ephemeral=True, delete_after=5)
+                await interaction.response.defer(ephemeral=True)
+                regs[uid] = elegido
+                save_pings()
+                await avisar_estado_ping(bot, ping, self.message_id, interaction.user)
+                try:
+                    thread = bot.get_channel(self.thread_id) or await bot.fetch_channel(self.thread_id)
+                    await thread.send(f"{interaction.user.mention} cambió de {rol_viejo} a {elegido} 🔄")
+                except Exception as e:
+                    print(f"Error thread cambio rol: {e}", flush=True)
+                try:
+                    channel = bot.get_channel(ping["channel_id"]) or await bot.fetch_channel(ping["channel_id"])
+                    msg = await channel.fetch_message(self.message_id)
+                    new_view = InscripcionView(ping["roles"], self.message_id, self.thread_id)
+                    await msg.edit(embed=build_main_embed(ping), view=new_view)
+                    bot.add_view(new_view, message_id=self.message_id)
+                except Exception as e:
+                    print(f"Error edit msg cambio rol: {e}", flush=True)
+                await interaction.followup.send(f"Te cambiaste de {rol_viejo} a {elegido}.", ephemeral=True, delete_after=5)
+                return
+
             if elegido in regs.values():
                 return await interaction.response.send_message(f"Ese slot {elegido} ya está ocupado, elige otro.", ephemeral=True, delete_after=5)
             await interaction.response.defer(ephemeral=True)
