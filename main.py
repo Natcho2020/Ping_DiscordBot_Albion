@@ -8,7 +8,9 @@ from flask import Flask
 
 pings_db = {}
 ping_data = {}
+compos_db = {}
 PINGS_DB_PATH = "pings.json"
+COMPOS_DB_PATH = "compos.json"
 
 app_flask = Flask(__name__)
 @app_flask.route('/')
@@ -29,7 +31,6 @@ def get_icon(role_name):
             return v
     return "▫️"
 
-# --- PREMIOS CORREGIDOS CON TU GREMIO ---
 PREMIO_ACTIVIDAD = {
     "Masmorra Grupal": "💰 ~400k silver | ⭐ ~1M fama / hora",
     "Estatica": "💰 ~500k silver | ⭐ ~2M fama / hora",
@@ -42,7 +43,6 @@ PREMIO_ACTIVIDAD = {
     "Arenas": "🏆 Puntos para el Ranking | ⭐ Fama por PvP",
 }
 
-# --- MENSAJES POR DEFECTO EDITABLES ---
 MENSAJE_COMPLETO_DEFECTO = "@everyone ✅ **¡PING COMPLETO!**\n⚔️ **{actividad}** - {fecha} {hora} UTC\n👥 Compo completa ({ocupados}/{total})\n{ultimo} completó el ping como último cupo 🎟️\n📌 PING_COMPLETO | Creador: {creador}\n¡A prepararse, nos vemos en juego!"
 MENSAJE_FALTA_DEFECTO = "⏳ **¡Falta poco para partir!**\n⚔️ **{actividad}** - {fecha} {hora} UTC\n{social}👥 Vamos {ocupados}/{total} - **Falta {falta} para partir con {actividad}, favor anotarse** 🙏\n🎁 **Premio: {premio}** - No te quedes fuera 👀\n📌 Anótense acá: {link}\n📌 PING_FALTAN_POCOS | Faltan: {falta}"
 MENSAJE_20MIN_DEFECTO = "⏰ **¡Quedan 20 min para partir!**\n⚔️ **{actividad}** - {fecha} {hora} UTC\n{social}👥 Vamos {ocupados}/{total} - **Falta {falta} para partir con {actividad}, favor anotarse** 🙏\n🎁 **Premio: {premio}** - No te quedes fuera 👀\n📌 Anótense acá: {link}\n📌 PING_FALTAN_POCOS | Faltan: {falta}"
@@ -63,6 +63,25 @@ def save_pings():
             json.dump(pings_db, f, ensure_ascii=False, indent=2)
     except Exception as e:
         print(f"Error guardando: {e}", flush=True)
+
+# --- COMPOSICIONES GUARDADAS ---
+def load_compos():
+    if not os.path.exists(COMPOS_DB_PATH): return {}
+    try:
+        with open(COMPOS_DB_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            # Formato: { "nombre": {"actividad": "...", "roles": [...], "weapons": [...], "cupos": 20, "creador": "..."} }
+            return data if isinstance(data, dict) else {}
+    except Exception as e:
+        print(f"Error cargando compos: {e}", flush=True)
+        return {}
+def save_compos():
+    try:
+        with open(COMPOS_DB_PATH, "w", encoding="utf-8") as f:
+            json.dump(compos_db, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"Error guardando compos: {e}", flush=True)
+
 def role_capacity(ping, role_name):
     return ping.get("roles", []).count(role_name)
 def number_role_slots(roles):
@@ -138,11 +157,10 @@ def _formatear_mensaje(plantilla, ping, ocupados, total, falta_texto, premio, li
             actividad=ping['actividad'], fecha=ping['fecha'], hora=ping['hora'],
             ocupados=ocupados, total=total, falta=falta_texto, premio=premio,
             link=link, ultimo=getattr(ultimo_usuario, 'mention', ''),
-            social=social, titulo=titulo,
-            creador=ping.get('creador','?')
+            social=social, titulo=titulo, creador=ping.get('creador','?')
         )
     except Exception as e:
-        print(f"Error formateando mensaje, uso plantilla por defecto: {e}", flush=True)
+        print(f"Error formateando mensaje: {e}", flush=True)
         return plantilla
 
 async def avisar_estado_ping(bot, ping, message_id, ultimo_usuario):
@@ -223,13 +241,15 @@ class AlbionBot(commands.Bot):
     async def setup_hook(self):
         stored = load_pings()
         pings_db.update(stored)
+        compos = load_compos()
+        compos_db.update(compos)
         for mid, ping in stored.items():
             try: self.add_view(InscripcionView(ping["roles"], int(mid), int(ping["thread_id"])), message_id=int(mid))
             except Exception as e: print(f"Error restaurando view {mid}: {e}", flush=True)
         self.add_view(MainView())
         if not revisar_pings_20min.is_running():
             revisar_pings_20min.start()
-        print(f"Bot listo. Restaurados: {len(stored)}", flush=True)
+        print(f"Bot listo. Restaurados: {len(stored)} pings, {len(compos)} compos", flush=True)
 bot = AlbionBot(command_prefix="!", intents=intents)
 class InscripcionView(discord.ui.View):
     def __init__(self, roles, message_id, thread_id):
@@ -250,7 +270,7 @@ class InscripcionSelect(discord.ui.Select):
             label = f"{role_slot}: {weapon}" if weapon != "—" else role_slot
             if ocupado: label += " - OCUPADO"
             options.append(discord.SelectOption(label=label[:100], value=role_slot, description=f"Arma: {weapon}" if weapon != "—" else "Sin arma definida", emoji="✅" if ocupado else "▫️"))
-        super().__init__(placeholder="🎯 Elige tu slot - Healer 1, Healer 2...", options=options, min_values=1, max_values=1, custom_id=f"select_{message_id}", row=0)
+        super().__init__(placeholder="🎯 Elige tu slot...", options=options, min_values=1, max_values=1, custom_id=f"select_{message_id}", row=0)
     async def callback(self, interaction):
         try:
             ping = pings_db.get(str(self.message_id))
@@ -302,7 +322,7 @@ class InscripcionSelect(discord.ui.Select):
                 except: pass
 class CancelarButton(discord.ui.Button):
     def __init__(self, message_id, thread_id):
-        super().__init__(label="❌ Cancelar mi inscripción", style=discord.ButtonStyle.danger, custom_id=f"cancel_{message_id}", row=1)
+        super().__init__(label="❌ Cancelar", style=discord.ButtonStyle.danger, custom_id=f"cancel_{message_id}", row=1)
         self.message_id = message_id; self.thread_id = thread_id
     async def callback(self, interaction):
         try:
@@ -331,10 +351,10 @@ class CancelarButton(discord.ui.Button):
             await interaction.followup.send(f"Cancelaste {rol_lib}", ephemeral=True, delete_after=5)
         except Exception as e: print(f"Error Cancelar: {e}", flush=True)
 
-# --- ANOTAR A OTRO - ROL PRIMERO, DESPUES AMIGO ---
+# --- ANOTAR A OTRO - ROL PRIMERO ---
 class AnotarOtroButton(discord.ui.Button):
     def __init__(self, message_id, thread_id):
-        super().__init__(label="👥 Anotar a otro", style=discord.ButtonStyle.success, custom_id=f"anotar_otro_{message_id}", row=1)
+        super().__init__(label="👥 Otro", style=discord.ButtonStyle.success, custom_id=f"anotar_otro_{message_id}", row=1)
         self.message_id = message_id; self.thread_id = thread_id
     async def callback(self, interaction):
         ping = pings_db.get(str(self.message_id))
@@ -343,7 +363,7 @@ class AnotarOtroButton(discord.ui.Button):
         ocupados = list(ping.get("registrations", {}).values())
         libres = [r for r in ping.get("roles", []) if r not in ocupados]
         if not libres:
-            return await interaction.response.send_message("❌ No quedan slots libres en este ping.", ephemeral=True)
+            return await interaction.response.send_message("❌ No quedan slots libres.", ephemeral=True)
         view = AnotarOtroView(self.message_id, self.thread_id)
         await interaction.response.send_message(f"👥 **PASO 1/2 - Elige el slot libre**\nQuedan {len(libres)} libres", view=view, ephemeral=True)
 class AnotarOtroView(discord.ui.View):
@@ -363,12 +383,13 @@ class AnotarOtroRolSelect(discord.ui.Select):
             if role_slot in regs.values(): continue
             label = f"{role_slot}: {weapon}" if weapon != "—" else role_slot
             options.append(discord.SelectOption(label=label[:100], value=role_slot))
-        super().__init__(placeholder="PASO 1/2 - Elige el slot libre...", options=options, min_values=1, max_values=1, custom_id=f"anotar_rol_{message_id}")
+        super().__init__(placeholder="PASO 1/2 - Elige el slot...", options=options, min_values=1, max_values=1, custom_id=f"anotar_rol_{message_id}")
     async def callback(self, interaction):
         self.parent_view.rol_elegido = self.values[0]
         self.parent_view.clear_items()
         self.parent_view.add_item(AnotarOtroUserSelect(self.message_id, self.thread_id, self.parent_view))
-        await interaction.response.edit_message(content=f"👥 **PASO 2/2 - ¿A quién anotas como {self.values[0]}?**\nElige a tu amigo", view=self.parent_view)
+        rol_corto = self.values[0].split(":")[0]
+        await interaction.response.edit_message(content=f"👥 **PASO 2/2 - ¿A quién anotas como {rol_corto}?**", view=self.parent_view)
 class AnotarOtroUserSelect(discord.ui.UserSelect):
     def __init__(self, message_id, thread_id, parent_view):
         super().__init__(placeholder="PASO 2/2 - Elige a tu amigo...", min_values=1, max_values=1, custom_id=f"anotar_user_{message_id}")
@@ -379,9 +400,9 @@ class AnotarOtroUserSelect(discord.ui.UserSelect):
         elegido = self.values[0]
         rol = self.parent_view.rol_elegido
         if str(elegido.id) in ping.get("registrations", {}):
-            return await interaction.response.send_message(f"{elegido.display_name} ya está anotado como {ping['registrations'][str(elegido.id)]}", ephemeral=True)
+            return await interaction.response.send_message(f"{elegido.display_name} ya está anotado.", ephemeral=True)
         if rol in ping.get("registrations", {}).values():
-            return await interaction.response.send_message(f"Ese slot {rol} se acaba de ocupar, empieza de nuevo.", ephemeral=True)
+            return await interaction.response.send_message(f"Ese slot {rol} se acaba de ocupar.", ephemeral=True)
         await interaction.response.defer(ephemeral=True)
         ping.setdefault("registrations", {})[str(elegido.id)] = rol
         save_pings()
@@ -412,6 +433,78 @@ class WeaponModal(discord.ui.Modal, title="Arma para este rol (opcional)"):
             data["roles"].append(self.rol); data["weapons"].append(texto_arma)
             await interaction.response.edit_message(embed=build_roles_embed(self.user_id), view=RolesView(self.user_id))
         except Exception as e: print(f"Error WeaponModal: {e}", flush=True)
+
+# --- COMPOSICIONES: GUARDAR / CARGAR / BORRAR ---
+class GuardarCompoModal(discord.ui.Modal, title="Guardar compo"):
+    nombre = discord.ui.TextInput(label="Nombre de la compo", placeholder="Ej: Roaming 20 full", max_length=50)
+    def __init__(self, user_id):
+        super().__init__(timeout=None); self.user_id = user_id
+    async def on_submit(self, interaction):
+        try:
+            data = ping_data.get(self.user_id)
+            if not data or not data.get("roles"):
+                return await interaction.response.send_message("❌ No hay roles para guardar.", ephemeral=True)
+            nombre = str(self.nombre).strip()
+            if not nombre:
+                return await interaction.response.send_message("❌ Ponle un nombre.", ephemeral=True)
+            if nombre in compos_db:
+                return await interaction.response.send_message(f"❌ Ya existe una compo llamada '{nombre}'. Usa otro nombre.", ephemeral=True)
+            compos_db[nombre] = {"actividad": data["actividad"], "roles": list(data["roles"]), "weapons": list(data["weapons"]), "cupos": data["cupos"], "creador": interaction.user.display_name}
+            save_compos()
+            await interaction.response.send_message(f"✅ Compo '{nombre}' guardada ({data['actividad']} - {len(data['roles'])} slots)", ephemeral=True)
+        except Exception as e: print(f"Error GuardarCompo: {e}", flush=True)
+
+class CargarCompoView(discord.ui.View):
+    def __init__(self, user_id):
+        super().__init__(timeout=120); self.user_id = user_id
+        self.add_item(CargarCompoSelect(user_id))
+    @discord.ui.button(label="🗑️ Borrar compo", style=discord.ButtonStyle.danger, custom_id="borrar_compo_btn", row=1)
+    async def borrar(self, interaction, button):
+        await interaction.response.edit_message(embed=discord.Embed(title="🗑️ Borrar compo", description="Elige cuál quieres borrar", color=0xD4A44A), view=BorrarCompoView(self.user_id))
+
+class CargarCompoSelect(discord.ui.Select):
+    def __init__(self, user_id):
+        self.user_id = user_id
+        data = ping_data.get(user_id, {})
+        actividad_actual = data.get("actividad", "")
+        # Solo muestra compos de la misma actividad, si no hay, muestra todas
+        filtradas = {k:v for k,v in compos_db.items() if v.get("actividad") == actividad_actual} or compos_db
+        options = []
+        for nombre, compo in list(filtradas.items())[:25]:
+            options.append(discord.SelectOption(label=f"{nombre} ({compo.get('actividad','')})"[:100], value=nombre, description=f"{len(compo.get('roles',[]))} slots"))
+        super().__init__(placeholder="📂 Elige una compo guardada...", options=options, min_values=1, max_values=1, custom_id="cargar_compo_select")
+    async def callback(self, interaction):
+        nombre = self.values[0]
+        compo = compos_db.get(nombre)
+        if not compo:
+            return await interaction.response.send_message("Esa compo ya no existe.", ephemeral=True)
+        data = ping_data.get(self.user_id)
+        if not data:
+            return await interaction.response.send_message("Sesión expirada.", ephemeral=True)
+        # Si la compo es de otra actividad, avisa pero igual la carga
+        data["roles"] = list(compo["roles"])
+        data["weapons"] = list(compo["weapons"])
+        data["cupos"] = compo.get("cupos", len(compo["roles"]))
+        await interaction.response.edit_message(embed=build_roles_embed(self.user_id), view=RolesView(self.user_id))
+
+class BorrarCompoView(discord.ui.View):
+    def __init__(self, user_id):
+        super().__init__(timeout=120); self.user_id = user_id
+        self.add_item(BorrarCompoSelect(user_id))
+class BorrarCompoSelect(discord.ui.Select):
+    def __init__(self, user_id):
+        self.user_id = user_id
+        options = [discord.SelectOption(label=nombre[:100], value=nombre) for nombre in list(compos_db.keys())[:25]]
+        super().__init__(placeholder="🗑️ Elige compo a borrar...", options=options, min_values=1, max_values=1, custom_id="borrar_compo_select")
+    async def callback(self, interaction):
+        nombre = self.values[0]
+        if nombre in compos_db:
+            del compos_db[nombre]
+            save_compos()
+            await interaction.response.edit_message(embed=discord.Embed(title=f"✅ '{nombre}' borrada", description=f"Quedan {len(compos_db)} compos guardadas.", color=0xD4A44A), view=None)
+        else:
+            await interaction.response.send_message("Ya no existe.", ephemeral=True)
+
 class RolesView(discord.ui.View):
     def __init__(self, user_id):
         super().__init__(timeout=None); self.user_id = user_id
@@ -448,6 +541,22 @@ class RolesView(discord.ui.View):
             if len(data["roles"]) != data["cupos"]: return await interaction.response.send_message(f"Llena {data['cupos']} slots. Llevas {len(data['roles'])}/{data['cupos']}", ephemeral=True, delete_after=5)
             await interaction.response.edit_message(embed=discord.Embed(title="💬 Elige sala y escribe comentario", description="Elige donde se enviará el @everyone", color=0xD4A44A), view=CanalView(self.user_id, interaction.guild))
         except Exception as e: print(f"Error siguiente: {e}", flush=True)
+    @discord.ui.button(label="💾 Guardar compo", style=discord.ButtonStyle.primary, custom_id="guardar_compo", row=2)
+    async def guardar(self, interaction, button):
+        try:
+            data = ping_data.get(self.user_id)
+            if not data or not data.get("roles"):
+                return await interaction.response.send_message("❌ Primero arma al menos 1 rol para guardar.", ephemeral=True)
+            await interaction.response.send_modal(GuardarCompoModal(self.user_id))
+        except Exception as e: print(f"Error guardar compo: {e}", flush=True)
+    @discord.ui.button(label="📂 Cargar compo", style=discord.ButtonStyle.primary, custom_id="cargar_compo", row=2)
+    async def cargar(self, interaction, button):
+        try:
+            if not compos_db:
+                return await interaction.response.send_message("❌ No hay compos guardadas todavía.\nArma una y aprieta 💾 Guardar compo.", ephemeral=True)
+            await interaction.response.send_message(embed=discord.Embed(title="📂 Cargar compo", description="Elige una compo guardada para esta actividad", color=0xD4A44A), view=CargarCompoView(self.user_id), ephemeral=True)
+        except Exception as e: print(f"Error cargar compo: {e}", flush=True)
+
 class ComentarioModal(discord.ui.Modal, title="Comentario final"):
     coment = discord.ui.TextInput(label="Comentario", required=False, style=discord.TextStyle.long, placeholder="Ej: IP 1400+, salimos de Martlock")
     def __init__(self, user_id):
@@ -486,7 +595,6 @@ class ComentarioModal(discord.ui.Modal, title="Comentario final"):
             try: await interaction.followup.send(f"Error creando ping: {e}", ephemeral=True, delete_after=10)
             except: pass
 
-# --- AVISOS OPCIONALES + SALA + MENSAJE EDITABLE ---
 class CanalSelect(discord.ui.Select):
     def __init__(self, user_id, guild):
         self.user_id = user_id
@@ -501,7 +609,7 @@ class CanalSelect(discord.ui.Select):
 class AvisosView(discord.ui.View):
     def __init__(self, user_id, guild):
         super().__init__(timeout=None); self.user_id = user_id; self.guild = guild
-    @discord.ui.button(label="❌ No, sin avisos", style=discord.ButtonStyle.secondary, custom_id="avisos_no")
+    @discord.ui.button(label="❌ Sin avisos", style=discord.ButtonStyle.secondary, custom_id="avisos_no")
     async def sin_avisos(self, interaction, button):
         ping_data[self.user_id]["avisos_enabled"] = False
         ping_data[self.user_id]["avisos_channel_id"] = None
@@ -510,7 +618,7 @@ class AvisosView(discord.ui.View):
         ping_data[self.user_id]["mensaje_5min"] = MENSAJE_5MIN_DEFECTO
         ping_data[self.user_id]["mensaje_completo"] = MENSAJE_COMPLETO_DEFECTO
         await interaction.response.edit_message(embed=discord.Embed(title="✅ Sin avisos", description="No se mandará spam de falta poco / completo", color=0xD4A44A), view=ComentarioButtonView(self.user_id))
-    @discord.ui.button(label="✅ Sí, con avisos", style=discord.ButtonStyle.success, custom_id="avisos_si")
+    @discord.ui.button(label="✅ Con avisos", style=discord.ButtonStyle.success, custom_id="avisos_si")
     async def con_avisos(self, interaction, button):
         ping_data[self.user_id]["avisos_enabled"] = True
         await interaction.response.edit_message(embed=discord.Embed(title="¿En qué sala mando los avisos?", description="Elige donde va el @everyone de falta poco / completo", color=0xD4A44A), view=AvisosCanalView(self.user_id, self.guild))
@@ -530,27 +638,30 @@ class AvisosCanalSelect(discord.ui.Select):
         ping_data[self.user_id]["mensaje_5min"] = MENSAJE_5MIN_DEFECTO
         ping_data[self.user_id]["mensaje_completo"] = MENSAJE_COMPLETO_DEFECTO
         canal = interaction.guild.get_channel(int(self.values[0]))
-        await interaction.response.edit_message(embed=discord.Embed(title=f"✅ Avisos en #{canal.name}", description=f"**FALTA POCO por defecto:**\n```{MENSAJE_FALTA_DEFECTO}```\n\n**COMPLETO por defecto:**\n```{MENSAJE_COMPLETO_DEFECTO}```\n\n¿Lo dejas así o lo editas?", color=0xD4A44A), view=EditarMensajeView(self.user_id))
+        ejemplo_falta = "⏳ **¡Falta poco para partir!**\n⚔️ **Roaming** - 20/12 21:30 UTC\n👥 Vamos 17/20 - **Falta solo Healer para partir con Roaming** 🙏\n🎁 **Premio: ~700k silver**\n📌 Anótense acá: [link al ping]"
+        ejemplo_completo = "✅ **¡PING COMPLETO!**\n⚔️ **Roaming** - 20/12 21:30 UTC\n👥 Compo completa (20/20)"
+        await interaction.response.edit_message(embed=discord.Embed(title=f"✅ Avisos en #{canal.name}", description=f"Así se va a ver:\n\n**FALTA POCO:**\n{ejemplo_falta}\n\n**COMPLETO:**\n{ejemplo_completo}\n\n¿Lo dejas así o editas alguno?", color=0xD4A44A), view=EditarMensajeView(self.user_id))
 class EditarMensajeView(discord.ui.View):
     def __init__(self, user_id):
         super().__init__(timeout=None); self.user_id = user_id
-    @discord.ui.button(label="✅ Usar por defecto", style=discord.ButtonStyle.success, custom_id="usar_defecto")
+        self.add_item(EditarMensajeSelect(user_id))
+    @discord.ui.button(label="✅ Usar por defecto", style=discord.ButtonStyle.success, custom_id="usar_defecto", row=1)
     async def usar_defecto(self, interaction, button):
-        await interaction.response.edit_message(embed=discord.Embed(title="✅ Mensajes por defecto guardados", description="Ahora escribe el comentario final", color=0xD4A44A), view=ComentarioButtonView(self.user_id))
-    @discord.ui.button(label="✏️ Editar Falta Poco", style=discord.ButtonStyle.primary, custom_id="editar_falta", row=1)
-    async def editar_falta(self, interaction, button):
-        await interaction.response.send_modal(EditarMensajeModal(self.user_id, "falta"))
-    @discord.ui.button(label="✏️ Editar 20 Min", style=discord.ButtonStyle.primary, custom_id="editar_20min", row=1)
-    async def editar_20min(self, interaction, button):
-        await interaction.response.send_modal(EditarMensajeModal(self.user_id, "20min"))
-    @discord.ui.button(label="✏️ Editar 5 Min", style=discord.ButtonStyle.primary, custom_id="editar_5min", row=1)
-    async def editar_5min(self, interaction, button):
-        await interaction.response.send_modal(EditarMensajeModal(self.user_id, "5min"))
-    @discord.ui.button(label="✏️ Editar Completo", style=discord.ButtonStyle.primary, custom_id="editar_completo", row=1)
-    async def editar_completo(self, interaction, button):
-        await interaction.response.send_modal(EditarMensajeModal(self.user_id, "completo"))
-class EditarMensajeModal(discord.ui.Modal, title="Editar mensaje de aviso"):
-    texto = discord.ui.TextInput(label="Mensaje", style=discord.TextStyle.long, placeholder="Usa {actividad} {fecha} {hora} {ocupados} {total} {falta} {premio} {link} {ultimo} {social}", max_length=1500, required=True)
+        await interaction.response.edit_message(embed=discord.Embed(title="✅ Listo", description="Mensajes por defecto guardados.\nAhora escribe el comentario final", color=0xD4A44A), view=ComentarioButtonView(self.user_id))
+class EditarMensajeSelect(discord.ui.Select):
+    def __init__(self, user_id):
+        self.user_id = user_id
+        options = [
+            discord.SelectOption(label="Editar Falta Poco", value="falta", emoji="✏️"),
+            discord.SelectOption(label="Editar 20 Min", value="20min", emoji="✏️"),
+            discord.SelectOption(label="Editar 5 Min", value="5min", emoji="✏️"),
+            discord.SelectOption(label="Editar Completo", value="completo", emoji="✏️"),
+        ]
+        super().__init__(placeholder="✏️ Editar un mensaje...", options=options, min_values=1, max_values=1, custom_id="editar_mensaje_select", row=0)
+    async def callback(self, interaction):
+        await interaction.response.send_modal(EditarMensajeModal(self.user_id, self.values[0]))
+class EditarMensajeModal(discord.ui.Modal, title="Editar mensaje"):
+    texto = discord.ui.TextInput(label="Mensaje", style=discord.TextStyle.long, placeholder="Escribe tu mensaje. Puedes usar {actividad} {fecha} {hora} {falta} {link}", max_length=1500, required=True)
     def __init__(self, user_id, tipo):
         super().__init__(timeout=None); self.user_id = user_id; self.tipo = tipo
         key = {"falta":"mensaje_falta","20min":"mensaje_20min","5min":"mensaje_5min","completo":"mensaje_completo"}.get(tipo, "mensaje_falta")
@@ -558,7 +669,7 @@ class EditarMensajeModal(discord.ui.Modal, title="Editar mensaje de aviso"):
     async def on_submit(self, interaction):
         key = {"falta":"mensaje_falta","20min":"mensaje_20min","5min":"mensaje_5min","completo":"mensaje_completo"}.get(self.tipo, "mensaje_falta")
         ping_data[self.user_id][key] = str(self.texto)
-        await interaction.response.send_message(f"✅ Mensaje de {self.tipo} guardado.\n¿Quieres editar otro o seguir con Usar por defecto?", view=EditarMensajeView(self.user_id), ephemeral=True)
+        await interaction.response.send_message(f"✅ Mensaje de {self.tipo} guardado.", view=EditarMensajeView(self.user_id), ephemeral=True)
 
 class ComentarioButtonView(discord.ui.View):
     def __init__(self, user_id): super().__init__(timeout=None); self.user_id = user_id
